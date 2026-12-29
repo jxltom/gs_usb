@@ -1,5 +1,9 @@
 """Unit tests for CAN FD support — no hardware required."""
+import array
+from types import SimpleNamespace
+
 import pytest
+import usb.core
 from struct import pack, unpack
 
 from gs_usb.gs_usb_frame import (
@@ -8,11 +12,13 @@ from gs_usb.gs_usb_frame import (
     GS_USB_FRAME_SIZE_FD, GS_USB_FRAME_SIZE_FD_HW_TIMESTAMP,
     GS_USB_ECHO_ID,
 )
+from gs_usb.gs_usb import GsUsb
 from gs_usb.gs_usb_structures import DeviceBtConstExtended
 from gs_usb.constants import (
     CAN_EFF_FLAG, CAN_RTR_FLAG, CAN_ERR_FLAG,
     CANFD_DLC_TO_LEN, CANFD_MAX_DLC, CANFD_MAX_DLEN,
     GS_CAN_FLAG_FD, GS_CAN_FLAG_BRS, GS_CAN_FLAG_ESI,
+    GS_CAN_MODE_FD, GS_CAN_MODE_HW_TIMESTAMP,
 )
 
 
@@ -387,3 +393,39 @@ class TestDeviceBtConstExtended:
         s = str(cap)
         assert "80000000" in s
         assert "Data" in s
+
+
+class PacketDevice:
+    """USB device that sends CAN FD frames in packets, as seen by GsUsb.read()"""
+
+    def __init__(self, packet_size, frame):
+        data = frame.pack(hw_timestamp=True)
+        self.packets = [data[i:i + packet_size] for i in range(0, len(data), packet_size)]
+        self.endpoint = SimpleNamespace(bEndpointAddress=0x81, wMaxPacketSize=packet_size)
+        self.timeouts = []
+
+    def get_active_configuration(self):
+        return {(0, 0): [self.endpoint]}
+
+    def read(self, endpoint, size, timeout):
+        self.timeouts.append(timeout)
+        if not self.packets:
+            raise usb.core.USBTimeoutError("timeout")
+        packet = self.packets.pop(0)
+        assert len(packet) <= size
+        return array.array("B", packet)
+
+
+@pytest.mark.parametrize("packet_size", [32, 64, 512])
+def test_timeout_only_applies_to_first_packet(packet_size):
+    sent = GsUsbFrame(can_id=0x123, data=bytes(range(64)), is_fd=True, bitrate_switch=True)
+    device = PacketDevice(packet_size, sent)
+    gs_usb = GsUsb(device)
+    gs_usb.device_flags = GS_CAN_MODE_FD | GS_CAN_MODE_HW_TIMESTAMP
+
+    frame = GsUsbFrame()
+    assert gs_usb.read(frame, 1)
+    assert bytes(frame.data) == bytes(range(64))
+    assert device.timeouts[0] == 1
+    assert all(timeout >= 100 for timeout in device.timeouts[1:])
+    assert not gs_usb.read(frame, 1)
