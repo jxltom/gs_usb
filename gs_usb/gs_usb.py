@@ -17,6 +17,7 @@ from .constants import (
     GS_CAN_MODE_PAD_PKTS_TO_MAX_PKT_SIZE, GS_CAN_MODE_FD,
     GS_CAN_FEATURE_BT_CONST_EXT, GS_CAN_FEATURE_IDENTIFY,
     GS_CAN_FEATURE_TERMINATION, GS_CAN_FEATURE_GET_STATE,
+    GS_CAN_FLAG_FD,
 )
 
 # gs_usb VIDs/PIDs (devices currently in the linux kernel driver)
@@ -53,12 +54,18 @@ _GS_USB_BREQ_SET_TERMINATION = 12
 _GS_USB_BREQ_GET_TERMINATION = 13
 _GS_USB_BREQ_GET_STATE = 14
 
+# Position of the flags in a frame from the device
+_FRAME_FLAGS_OFFSET = 10
+# The rest of a frame follows at once
+_REST_OF_FRAME_TIMEOUT_MS = 1000
+
 
 class GsUsb:
     def __init__(self, gs_usb):
         self.gs_usb = gs_usb
         self.capability = None
         self.device_flags = None
+        self.in_packet_size = None
 
     def start(self, flags=(GS_CAN_MODE_NORMAL | GS_CAN_MODE_HW_TIMESTAMP)):
         r"""
@@ -236,13 +243,29 @@ class GsUsb:
         else:
             max_size = GS_USB_FRAME_SIZE_HW_TIMESTAMP if hw_timestamps else GS_USB_FRAME_SIZE
 
+        # A full-speed device sends a CAN FD frame in several USB packets. A timeout between them would
+        # lose the first one, so the timeout only applies to the first packet.
+        packet_size = self._get_in_packet_size()
         try:
-            data = self.gs_usb.read(0x81, max_size, timeout_ms)
+            data = self.gs_usb.read(0x81, packet_size, timeout_ms)
+            if len(data) > _FRAME_FLAGS_OFFSET and data[_FRAME_FLAGS_OFFSET] & GS_CAN_FLAG_FD:
+                while len(data) < max_size and len(data) % packet_size == 0:
+                    data += self.gs_usb.read(0x81, packet_size, _REST_OF_FRAME_TIMEOUT_MS)
         except usb.core.USBError:
             return False
 
         GsUsbFrame.unpack_into(frame, data, hw_timestamps)
         return True
+
+    def _get_in_packet_size(self):
+        r"""
+        Get the maximum packet size of the IN endpoint: 64 bytes at full speed, 512 at high speed
+        """
+        if self.in_packet_size is None:
+            interface = self.gs_usb.get_active_configuration()[(0, 0)]
+            endpoint = usb.util.find_descriptor(interface, bEndpointAddress=0x81)
+            self.in_packet_size = endpoint.wMaxPacketSize
+        return self.in_packet_size
 
     @property
     def bus(self):
