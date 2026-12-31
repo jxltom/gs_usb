@@ -61,15 +61,20 @@ _REST_OF_FRAME_TIMEOUT_MS = 1000
 
 
 class GsUsb:
-    def __init__(self, gs_usb):
+    def __init__(self, gs_usb, channel=0):
+        r"""
+        :param gs_usb: pyusb device
+        :param channel: CAN channel of the device, starting from 0. device_info.icount is the highest one.
+        """
         self.gs_usb = gs_usb
+        self.channel = channel
         self.capability = None
         self.device_flags = None
         self.in_packet_size = None
 
     def start(self, flags=(GS_CAN_MODE_NORMAL | GS_CAN_MODE_HW_TIMESTAMP)):
         r"""
-        Start gs_usb device
+        Start gs_usb device. This resets the USB device, which can also stop its other channels.
         :param flags: GS_CAN_MODE_LISTEN_ONLY, GS_CAN_MODE_HW_TIMESTAMP, GS_CAN_MODE_FD, etc.
         """
         # Reset to support restart multiple times
@@ -93,7 +98,7 @@ class GsUsb:
         self.device_flags = flags
 
         mode = DeviceMode(GS_CAN_MODE_START, flags)
-        self.gs_usb.ctrl_transfer(0x41, _GS_USB_BREQ_MODE, 0, 0, mode.pack())
+        self.gs_usb.ctrl_transfer(0x41, _GS_USB_BREQ_MODE, self.channel, 0, mode.pack())
 
     def stop(self):
         r"""
@@ -101,7 +106,7 @@ class GsUsb:
         """
         mode = DeviceMode(GS_CAN_MODE_RESET, 0)
         try:
-            self.gs_usb.ctrl_transfer(0x41, _GS_USB_BREQ_MODE, 0, 0, mode.pack())
+            self.gs_usb.ctrl_transfer(0x41, _GS_USB_BREQ_MODE, self.channel, 0, mode.pack())
         except usb.core.USBError:
             pass
 
@@ -178,7 +183,7 @@ class GsUsb:
         :param brp: prescaler for quantum where base_clk = 48MHz (1~1024)
         """
         bit_timing = DeviceBitTiming(prop_seg, phase_seg1, phase_seg2, sjw, brp)
-        self.gs_usb.ctrl_transfer(0x41, _GS_USB_BREQ_BITTIMING, 0, 0, bit_timing.pack())
+        self.gs_usb.ctrl_transfer(0x41, _GS_USB_BREQ_BITTIMING, self.channel, 0, bit_timing.pack())
 
     def set_data_bitrate(self, bitrate):
         r"""
@@ -211,7 +216,7 @@ class GsUsb:
         :return: True
         """
         bit_timing = DeviceBitTiming(prop_seg, phase_seg1, phase_seg2, sjw, brp)
-        self.gs_usb.ctrl_transfer(0x41, _GS_USB_BREQ_DATA_BITTIMING, 0, 0, bit_timing.pack())
+        self.gs_usb.ctrl_transfer(0x41, _GS_USB_BREQ_DATA_BITTIMING, self.channel, 0, bit_timing.pack())
         return True
 
     def send(self, frame):
@@ -220,6 +225,7 @@ class GsUsb:
         :param frame: GsUsbFrame
         :return: True on success, False if the device rejected the write (e.g. bus-off)
         """
+        frame.channel = self.channel
         # TX frames never carry a hardware timestamp (that field is RX-only, added by the device)
         try:
             self.gs_usb.write(0x02, frame.pack(hw_timestamp=False))
@@ -229,7 +235,7 @@ class GsUsb:
 
     def read(self, frame, timeout_ms):
         r"""
-        Read frame
+        Read frame. All channels of a device share one endpoint, frame.channel is the one that received it.
         :param frame: GsUsbFrame
         :param timeout_ms: read time out in ms.
                            Note that timeout as 0 will block forever if no message is received
@@ -297,10 +303,10 @@ class GsUsb:
         that support the extended bit timing constant, DeviceCapability otherwise.
         """
         if self.capability is None:
-            data = self.gs_usb.ctrl_transfer(0xC1, _GS_USB_BREQ_BT_CONST, 0, 0, 40)
+            data = self.gs_usb.ctrl_transfer(0xC1, _GS_USB_BREQ_BT_CONST, self.channel, 0, 40)
             cap = DeviceCapability.unpack(data)
             if cap.feature & GS_CAN_FEATURE_BT_CONST_EXT:
-                ext_data = self.gs_usb.ctrl_transfer(0xC1, _GS_USB_BREQ_BT_CONST_EXT, 0, 0, 72)
+                ext_data = self.gs_usb.ctrl_transfer(0xC1, _GS_USB_BREQ_BT_CONST_EXT, self.channel, 0, 72)
                 self.capability = DeviceBtConstExtended.unpack(ext_data)
             else:
                 self.capability = cap
@@ -314,7 +320,7 @@ class GsUsb:
         if not (self.device_capability.feature & GS_CAN_FEATURE_GET_STATE):
             return None
         try:
-            data = self.gs_usb.ctrl_transfer(0xC1, _GS_USB_BREQ_GET_STATE, 0, 0, 12)
+            data = self.gs_usb.ctrl_transfer(0xC1, _GS_USB_BREQ_GET_STATE, self.channel, 0, 12)
             return DeviceState.unpack(data)
         except usb.core.USBError:
             return None
@@ -327,7 +333,7 @@ class GsUsb:
         if not (self.device_capability.feature & GS_CAN_FEATURE_IDENTIFY):
             return False
         mode = 1 if on else 0
-        self.gs_usb.ctrl_transfer(0x41, _GS_USB_BREQ_IDENTIFY, 0, 0, pack("<I", mode))
+        self.gs_usb.ctrl_transfer(0x41, _GS_USB_BREQ_IDENTIFY, self.channel, 0, pack("<I", mode))
         return True
 
     def get_termination(self):
@@ -338,7 +344,7 @@ class GsUsb:
         if not (self.device_capability.feature & GS_CAN_FEATURE_TERMINATION):
             return None
         try:
-            data = self.gs_usb.ctrl_transfer(0xC1, _GS_USB_BREQ_GET_TERMINATION, 0, 0, 4)
+            data = self.gs_usb.ctrl_transfer(0xC1, _GS_USB_BREQ_GET_TERMINATION, self.channel, 0, 4)
             return unpack("<I", data)[0] != 0
         except usb.core.USBError:
             return None
@@ -351,7 +357,7 @@ class GsUsb:
         if not (self.device_capability.feature & GS_CAN_FEATURE_TERMINATION):
             return False
         state = 1 if on else 0
-        self.gs_usb.ctrl_transfer(0x41, _GS_USB_BREQ_SET_TERMINATION, 0, 0, pack("<I", state))
+        self.gs_usb.ctrl_transfer(0x41, _GS_USB_BREQ_SET_TERMINATION, self.channel, 0, pack("<I", state))
         return True
 
     def __str__(self):
