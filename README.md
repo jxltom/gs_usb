@@ -79,3 +79,20 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         pass
 ```
+
+## Devices with several channels
+
+`GsUsb.scan()` returns each device with its first channel. Pass `channel` to use another one:
+
+```python
+from gs_usb.gs_usb import GsUsb
+
+dev = GsUsb.scan()[0]
+print("Channels: {}".format(dev.device_info.icount + 1))
+
+dev = GsUsb(dev.gs_usb, channel=1)
+if dev.set_bitrate(250000):
+    dev.start()
+else:
+    print("Can not set bitrate for gs_usb")
+```
